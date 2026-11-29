@@ -74,3 +74,14 @@ The vehicle prototype supports server-checked single-driver entry/exit, remote d
 ## Account and cloud-save implementation status
 
 The client includes email/password sign-up and sign-in, Google and Facebook OAuth entry points using PKCE, password-recovery callback handling, Android Keystore-backed session encryption where the Android bridge is available, refresh-token renewal, and a private `player_cloud_saves` row per authenticated user. Row-level policies restrict SELECT, INSERT and UPDATE to `auth.uid() = user_id`. If a local save changes while a cloud download is in progress, the newer local edit is preserved rather than overwritten by that download. Cloud uploads are throttled and queued for retry after transient failures so a final save is not silently discarded by the rate limit. This is a prototype sync system, not a server-authoritative profile or anti-cheat economy; currency and competitive progression must move to trusted server-side validation before public launch.
+
+
+## Optional signed Google Play App Bundle
+
+The Android workflow can also export a signed AAB once release signing secrets are configured in GitHub repository Settings → Secrets and variables → Actions:
+
+- `LAST_ZONE_RELEASE_KEYSTORE_BASE64`: Base64-encoded upload keystore file.
+- `LAST_ZONE_RELEASE_KEYSTORE_PASSWORD`: keystore password (Godot 4.4 requires the release key password to match).
+- `LAST_ZONE_RELEASE_KEY_ALIAS`: alias stored in that keystore.
+
+Generate a dedicated upload keystore and keep a secure offline backup. Never commit the keystore or its password to Git. On Windows PowerShell, encode it with `[Convert]::ToBase64String([IO.File]::ReadAllBytes("last-zone-upload.keystore"))`; on Linux/macOS use `base64 -w0 last-zone-upload.keystore`. Until all three secrets are present, the workflow continues to build the debug APK and dedicated server and safely skips the signed AAB. A signed AAB still needs Play Console review, app signing setup, store assets, privacy/data-safety disclosures and release testing.
