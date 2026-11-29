@@ -1,49 +1,55 @@
 # LAST ZONE online services — deployment and integration
 
-## Live Supabase backend
+## Deployed Supabase backend
 
 Project: `xvaapuylppufhwqizdpc` (Asia-Pacific Southeast, Sydney).
-Function: `https://xvaapuylppufhwqizdpc.supabase.co/functions/v1/last-zone-online`
+Edge Function: `https://xvaapuylppufhwqizdpc.supabase.co/functions/v1/last-zone-online`
 
-The additive migration creates:
-- `game_servers`: heartbeat-based public server directory. Discovery only returns servers whose heartbeat is newer than 90 seconds.
-- `game_matchmaking_tickets`: authenticated Solo/Duo/Squad and Casual/Ranked queue tickets. A trusted dedicated server claims tickets atomically using `FOR UPDATE SKIP LOCKED`.
-- `game_parties`, `game_party_members`, `game_party_invites`: leader/member roles, one party per user, expiring invites, party-size checks.
-- `game_wallets`, `game_wallet_ledger`: server-owned coins/diamonds/XP, append-only idempotent ledger.
-All seven public tables have RLS enabled. Clients receive SELECT only; mutations go through the Edge Function. Wallet award RPCs are executable by `service_role` only, and the award ledger insert is idempotent before balance changes.
+Tables: `game_servers`, `game_matchmaking_tickets`, `game_parties`, `game_party_members`, `game_party_invites`, `game_wallets`, `game_wallet_ledger`. RLS is enabled on all seven. Player clients have read-only table grants. Wallet awards and queue claims are service-role-only RPCs. The Edge Function validates player JWTs for player actions and a separate server secret for server actions.
 
-## Edge Function actions
+## Godot client integration now in source
 
-Send JSON POST requests with `Authorization: Bearer <Supabase access token>` for player actions:
-`discover_servers`, `queue_join`, `queue_status`, `queue_leave`,
-`party_create`, `party_invite`, `party_accept`, `party_leave`, `party_status`, `wallet`.
+The authenticated lobby has:
+- **FIND MATCH / CANCEL** — joins the global Casual/Ranked Solo/Duo/Squad queue and polls status.
+- **CREATE PARTY / PARTY STATUS / ACCEPT INVITE / LEAVE PARTY**.
+- Invite a friend using their Supabase account UUID.
+- Server wallet readout (coins, diamonds, XP level).
 
-Dedicated-server-only actions:
-`server_heartbeat`, `server_claim`, `economy_reward`.
-These require the `x-game-server-key` header. Set a random secret of at least 32 characters in Supabase Edge Function secrets under the name `LAST_ZONE_SERVER_SECRET`. Do not put this key in the Android client, GitHub source, or a public workflow log. The Supabase service-role key is only used inside the Edge Function runtime and is never shipped to clients.
+When a dedicated server claims a ticket, the API returns its host and UDP port. The client switches to that endpoint and uses the existing ENet connection. The client does not receive the server secret and cannot award currency.
 
-Example player queue request:
-```json
-{"action":"queue_join","region":"ap-southeast-2","queue_mode":"CASUAL","game_mode":"Squad","map_id":"ZONE_ISLAND"}
-```
-Example server heartbeat:
-```json
-{"action":"server_heartbeat","server_id":"sydney-squad-casual-01","host":"YOUR_PUBLIC_SERVER_HOST","port":27015,"region":"ap-southeast-2","queue_mode":"CASUAL","game_mode":"Squad","map_id":"ZONE_ISLAND","current_players":0,"max_players":50}
-```
-A server should heartbeat every 30 seconds and poll `server_claim` while it has capacity. A claimed ticket contains the user/party leader and selected queue; the dedicated server must still validate the actual ENet player identities and team capacity before admitting players.
+## Configure the dedicated server host
 
-Example server-authoritative reward:
-```json
-{"action":"economy_reward","user_id":"AUTH_USER_UUID","coins_delta":35,"diamonds_delta":0,"xp_delta":50,"reason":"match_result","idempotency_key":"match-UUID-player-UUID"}
-```
-Only a trusted match server may issue rewards after validating a completed match. Never accept client-reported kills, wins, diamonds, or currency deltas.
+Set the Supabase Edge Function secret `LAST_ZONE_SERVER_SECRET` to a random value with at least 32 characters. This must be the same secret on each trusted dedicated-server host. Do not place it in Android builds, client settings, GitHub source, or logs.
 
-## Current boundary — do not mistake backend deployment for live matchmaking
+Set these environment variables on each Linux dedicated-server process:
 
-The schema and Edge Function are deployed. The repository still needs the Godot client calls and dedicated-server heartbeat/claim/reward integration, and the trusted server secret must be set before server-only endpoints can work. No production dedicated server is currently registered; server discovery therefore correctly returns an empty list until a real server sends heartbeats. This backend does not create or simulate servers, players, or AI bots. Human players only.
+| Variable | Example | Required |
+|---|---|---|
+| `LAST_ZONE_SERVER_SECRET` | private random 32+ character value | Yes |
+| `LAST_ZONE_SERVER_ID` | `sydney-squad-casual-01` | Yes |
+| `LAST_ZONE_PUBLIC_HOST` | public DNS/IP reachable by players | Yes |
+| `LAST_ZONE_PORT` | `27015` | Optional; default 27015 |
+| `LAST_ZONE_REGION` | `ap-southeast-2` | Optional |
+| `LAST_ZONE_QUEUE_MODE` | `CASUAL` or `RANKED` | Optional; default CASUAL |
+| `LAST_ZONE_GAME_MODE` | `Solo`, `Duo`, `Squad` | Optional; default Squad |
+| `LAST_ZONE_MAP` | `ZONE_ISLAND` | Optional; default ZONE_ISLAND |
 
-## Verification
+One server process advertises exactly one region/queue/mode/map combination. Start separate processes for different combinations, with unique server IDs and public endpoints. Open the configured UDP port in the host firewall/security group. The server sends a heartbeat every 30 seconds and checks for one waiting ticket every two seconds when idle.
 
-- SQL migration applied successfully; all seven new tables are visible and RLS-enabled.
-- Wallet award function privilege check: authenticated role = false; service_role = true.
-- Supabase security advisor still reports the pre-existing Auth leaked-password protection warning. Enable leaked-password protection in Supabase Auth settings before public launch.
+## Dedicated server run example
+
+On Linux, after extracting the existing `last-zone-linux-dedicated-server` artifact, set the variables above and launch the executable with `--server`. Never echo or print the secret in public logs. The server directory automatically drops a server after 90 seconds without heartbeat.
+
+## Economy safety boundary
+
+The client can read its wallet only. Only the trusted server can call `economy_reward`, and rewards are idempotent by player + match key. The current gameplay server still needs authoritative account-to-ENet-peer identity binding and validated match-result integration before match rewards should be enabled. Do not credit rewards from client-reported kills or wins. Existing local prototype currency is not migrated into the new wallet.
+
+## Remaining release requirements
+
+- Configure the private Edge Function secret.
+- Deploy real reachable Linux server instances.
+- Test the Android app with real authenticated players and separate devices.
+- Complete secure ENet peer ↔ Supabase account identity binding before production economy rewards.
+- Enable Supabase Auth leaked-password protection; the security advisor still reports this pre-existing warning.
+
+No AI bots or fake players are generated by this matchmaking service. If no real server is registered and healthy, the server list/queue remains waiting rather than inventing a match.

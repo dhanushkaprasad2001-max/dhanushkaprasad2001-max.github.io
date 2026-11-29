@@ -308,3 +308,17 @@ This is a development and release checklist, not a claim that every item is impl
 - [ ] Deploy real dedicated servers in the desired regions and validate with real human players. No AI bots/enemies are part of this feature.
 - [ ] Enable Auth leaked-password protection; Supabase security advisor continues to report it disabled.
 - [ ] End-to-end matchmaking, party, economy and Android client tests remain pending; backend table/RLS/RPC deployment is not evidence of a live match server.
+
+
+## 2026-11-29 — Godot online-service client/server integration
+
+- [x] Added authenticated Edge Function client calls using the existing Supabase access token and publishable key only.
+- [x] Added lobby global matchmaking join/cancel/status polling; matched server host/port is handed to the existing ENet connection flow.
+- [x] Added party create/status/invite-by-account-UUID/accept-invite/leave controls.
+- [x] Added server wallet readout; client cannot award or modify wallet balances.
+- [x] Added dedicated-server heartbeat and atomic queue-claim polling, protected by the server-only environment secret.
+- [x] Fixed party status so invited players can see pending invitations before they join a party.
+- [ ] Configure the Supabase Edge Function secret `LAST_ZONE_SERVER_SECRET` and dedicated-server host environment variables.
+- [ ] Deploy real public Linux dedicated servers for each desired region/queue/mode/map.
+- [ ] Test Android login, queue matching, party invitations and ENet connection with real accounts/devices.
+- [ ] Add validated match-result economy awards only after trusted server-side result/identity validation is wired.
