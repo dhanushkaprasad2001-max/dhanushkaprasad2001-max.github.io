@@ -159,6 +159,18 @@ var cloud_save_revision := 0
 var last_cloud_sync_ms := 0
 const CLOUD_UPLOAD_MIN_INTERVAL_MS := 15000
 const CLOUD_UPLOAD_RETRY_SECONDS := 10.0
+var online_queue_poll_timer := 0.0
+var online_queue_request_busy := false
+var online_queue_auto_entered := false
+var online_queue_status_label: Label
+var online_wallet_label: Label
+var online_party_label: Label
+var pending_party_invite_id := ""
+var selected_server_port := PORT
+var server_heartbeat_timer := 0.0
+var server_claim_timer := 0.0
+var server_api_request_busy := false
+const ONLINE_SERVICES_URL := SUPABASE_PROJECT_URL + "/functions/v1/last-zone-online"
 var selected_language := "English"
 var master_volume := 0.8
 var music_volume := 0.7
@@ -470,7 +482,12 @@ func _process(delta: float) -> void:
 	if cloud_upload_pending and not cloud_sync_busy and cloud_upload_retry_timer <= 0.0 and not auth_access_token.is_empty() and not auth_user_id.is_empty():
 		_cloud_upload_save()
 	_update_remote_character_animations(delta)
+	if online_queue_poll_timer > 0.0:
+		online_queue_poll_timer = maxf(0.0, online_queue_poll_timer - delta)
+		if online_queue_poll_timer <= 0.0 and not online_queue_request_busy and not auth_access_token.is_empty():
+			_request_online_queue_status()
 	if multiplayer.is_server():
+		_server_online_services_tick(delta)
 		_server_tick_active_skill_regeneration(delta)
 	enemy_marker_refresh_timer -= delta
 	if enemy_marker_refresh_timer <= 0.0:
@@ -2046,11 +2063,14 @@ func _add_touch_button(label_text: String, pos: Vector2, action: String) -> void
 	hud.add_child(button)
 
 func _connect_to_server() -> void:
-	if address_input == null or address_input.text.strip_edges().is_empty():
+	var target_host := server_address.strip_edges()
+	if is_instance_valid(address_input):
+		target_host = address_input.text.strip_edges()
+	if target_host.is_empty():
 		if status_label:
 			status_label.text = "ENTER A REAL DEDICATED SERVER IP ADDRESS"
 		return
-	var server_port := PORT
+	var server_port := selected_server_port if selected_server_port > 0 else PORT
 	var configured_port := OS.get_environment("LAST_ZONE_PORT").strip_edges()
 	if not configured_port.is_empty():
 		var parsed_port := configured_port.to_int()
@@ -2061,7 +2081,7 @@ func _connect_to_server() -> void:
 			status_label.text = "A server connection is already active or in progress."
 		return
 	var peer := ENetMultiplayerPeer.new()
-	server_address = address_input.text.strip_edges()
+	server_address = target_host
 	_save_local_settings()
 	var error := peer.create_client(server_address, server_port)
 	if error != OK:
@@ -2808,6 +2828,8 @@ func _start_server() -> void:
 	multiplayer.peer_connected.connect(_server_peer_connected)
 	multiplayer.peer_disconnected.connect(_server_peer_disconnected)
 	print("LAST ZONE dedicated server listening on UDP ", server_port, " (capacity ", MAX_PLAYERS, ")")
+	server_heartbeat_timer = 0.1
+	server_claim_timer = 2.0
 
 func _on_connected() -> void:
 	connection_timeout_timer = 0.0
@@ -7550,6 +7572,249 @@ func _show_boot_loading_screen() -> void:
 		return
 	_show_lobby_screen()
 
+
+func _game_api_post(payload: Dictionary, on_complete: Callable, server_auth: bool = false) -> void:
+	var http := HTTPRequest.new()
+	http.timeout = 15.0
+	add_child(http)
+	http.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray):
+		var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+		if result != HTTPRequest.RESULT_SUCCESS and response_code == 0:
+			parsed = {"error": "network_connection_failed"}
+		on_complete.call(response_code, parsed)
+		http.queue_free()
+	)
+	var bearer := auth_access_token if not auth_access_token.is_empty() else SUPABASE_PUBLISHABLE_KEY
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
+		"Authorization: Bearer " + bearer
+	])
+	if server_auth:
+		var server_secret := OS.get_environment("LAST_ZONE_SERVER_SECRET").strip_edges()
+		if server_secret.length() < 32:
+			http.queue_free()
+			on_complete.call(0, {"error": "LAST_ZONE_SERVER_SECRET is not configured (32+ characters required)"})
+			return
+		headers.append("x-game-server-key: " + server_secret)
+	var err := http.request(ONLINE_SERVICES_URL, headers, HTTPClient.METHOD_POST, JSON.stringify(payload))
+	if err != OK:
+		http.queue_free()
+		on_complete.call(0, {"error": "could_not_start_request"})
+
+
+func _request_server_discovery() -> void:
+	if auth_access_token.is_empty():
+		_set_online_queue_status("Sign in to view public dedicated servers.")
+		return
+	var queue := "RANKED" if selected_game_mode == "Ranked Battle Royale" else "CASUAL"
+	var mode := selected_submode if selected_submode in ["Solo", "Duo", "Squad"] else "Solo"
+	_game_api_post({"action":"discover_servers","region":"ap-southeast-2","queue_mode":queue,"game_mode":mode}, func(code: int, data: Variant):
+		if code < 200 or code >= 300 or not data is Dictionary:
+			_set_online_queue_status("Server discovery failed: " + str(data.get("error","request_failed")) if data is Dictionary else "Server discovery failed.")
+			return
+		var servers: Array = data.get("servers", [])
+		if servers.is_empty():
+			_set_online_queue_status("No live dedicated servers found for " + queue + " / " + mode + ".")
+			return
+		var summaries: Array[String] = []
+		for server in servers.slice(0, 5):
+			if server is Dictionary:
+				summaries.append(str(server.get("host","")) + ":" + str(server.get("port",PORT)) + "  " + str(server.get("current_players",0)) + "/" + str(server.get("max_players",MAX_PLAYERS)))
+		_set_online_queue_status("LIVE SERVERS • " + "  |  ".join(summaries))
+	)
+
+func _request_online_queue_join() -> void:
+	if auth_access_token.is_empty():
+		_set_online_queue_status("Sign in with a LAST ZONE account to use global matchmaking.")
+		return
+	if online_queue_request_busy:
+		return
+	online_queue_request_busy = true
+	online_queue_auto_entered = false
+	var queue := "RANKED" if selected_game_mode == "Ranked Battle Royale" else "CASUAL"
+	var mode := selected_submode if selected_submode in ["Solo", "Duo", "Squad"] else "Solo"
+	_game_api_post({
+		"action": "queue_join", "region": "ap-southeast-2",
+		"queue_mode": queue, "game_mode": mode, "map_id": selected_map_id
+	}, func(code: int, data: Variant):
+		online_queue_request_busy = false
+		if code >= 200 and code < 300 and data is Dictionary:
+			_set_online_queue_status("MATCHMAKING: searching for real players • " + queue + " / " + mode)
+			online_queue_poll_timer = 1.0
+		else:
+			_set_online_queue_status("Matchmaking error: " + str(data.get("error", "request_failed")) if data is Dictionary else "Matchmaking request failed.")
+	)
+
+func _request_online_queue_status() -> void:
+	if auth_access_token.is_empty() or online_queue_request_busy:
+		return
+	online_queue_request_busy = true
+	_game_api_post({"action": "queue_status"}, func(code: int, data: Variant):
+		online_queue_request_busy = false
+		if code < 200 or code >= 300 or not data is Dictionary:
+			_set_online_queue_status("Could not refresh matchmaking status. Retrying...")
+			online_queue_poll_timer = 5.0
+			return
+		var ticket: Variant = data.get("ticket")
+		if ticket == null:
+			_set_online_queue_status("Not in a matchmaking queue.")
+			return
+		var state := str(ticket.get("status", "waiting")) if ticket is Dictionary else "waiting"
+		if state == "matched" and not online_queue_auto_entered:
+			var server: Variant = data.get("server", {})
+			if server is Dictionary and not str(server.get("host", "")).is_empty():
+				server_address = str(server.get("host", ""))
+				if is_instance_valid(address_input):
+					address_input.text = server_address
+				selected_server_port = clampi(int(server.get("port", PORT)), 1, 65535)
+				selected_mode = str(ticket.get("game_mode", selected_submode))
+				match_type = "Battle Royale"
+				online_queue_auto_entered = true
+				_save_local_settings()
+				_set_online_queue_status("MATCH FOUND • Connecting to " + server_address)
+				_show_loading_screen()
+				return
+			_set_online_queue_status("Match found, waiting for server endpoint...")
+		else:
+			_set_online_queue_status("MATCHMAKING • Waiting for real players and a dedicated server...")
+		online_queue_poll_timer = 3.0
+	)
+
+func _request_online_queue_leave() -> void:
+	online_queue_poll_timer = 0.0
+	online_queue_auto_entered = false
+	if auth_access_token.is_empty():
+		_set_online_queue_status("Sign in is required to leave the online queue.")
+		return
+	_game_api_post({"action": "queue_leave"}, func(code: int, data: Variant):
+		_set_online_queue_status("Queue cancelled." if code >= 200 and code < 300 else "Could not cancel queue.")
+	)
+
+func _set_online_queue_status(message: String) -> void:
+	if is_instance_valid(online_queue_status_label):
+		online_queue_status_label.text = message
+	else:
+		print("LAST ZONE online: ", message)
+
+func _request_party_create() -> void:
+	if auth_access_token.is_empty():
+		_set_online_party_status("Sign in to create a party.")
+		return
+	var queue := "RANKED" if selected_game_mode == "Ranked Battle Royale" else "CASUAL"
+	var mode := selected_submode if selected_submode in ["Solo", "Duo", "Squad"] else "Squad"
+	_game_api_post({"action":"party_create","queue_mode":queue,"game_mode":mode}, func(code: int, data: Variant):
+		_set_online_party_status("Party created." if code >= 200 and code < 300 else "Party: " + str(data.get("error","request_failed")))
+		_request_party_status()
+	)
+
+func _request_party_invite(user_id: String) -> void:
+	if auth_access_token.is_empty():
+		_set_online_party_status("Sign in to invite players.")
+		return
+	_game_api_post({"action":"party_invite","party_id":_current_party_id,"invitee_id":user_id.strip_edges()}, func(code: int, data: Variant):
+		_set_online_party_status("Invitation sent." if code >= 200 and code < 300 else "Invite: " + str(data.get("error","request_failed")))
+	)
+
+var _current_party_id := ""
+
+
+func _request_party_accept() -> void:
+	if pending_party_invite_id.is_empty():
+		_set_online_party_status("No pending party invitation.")
+		return
+	_game_api_post({"action":"party_accept","invite_id":pending_party_invite_id}, func(code: int, data: Variant):
+		if code >= 200 and code < 300:
+			pending_party_invite_id = ""
+			_set_online_party_status("Party invitation accepted.")
+			_request_party_status()
+		else:
+			_set_online_party_status("Accept invite: " + str(data.get("error","request_failed")))
+	)
+
+func _request_party_leave() -> void:
+	if auth_access_token.is_empty():
+		return
+	_game_api_post({"action":"party_leave"}, func(code: int, data: Variant):
+		_set_online_party_status("You left the party." if code >= 200 and code < 300 else "Could not leave party.")
+		_request_party_status()
+	)
+
+func _request_party_status() -> void:
+	if auth_access_token.is_empty():
+		_set_online_party_status("Sign in to use parties.")
+		return
+	_game_api_post({"action":"party_status"}, func(code: int, data: Variant):
+		if code >= 200 and code < 300 and data is Dictionary:
+			var party: Variant = data.get("party")
+			_current_party_id = str(party.get("id","")) if party is Dictionary else ""
+			var members: Array = data.get("members", [])
+			var invites: Array = data.get("invites", [])
+			pending_party_invite_id = str(invites[0].get("id","")) if not invites.is_empty() and invites[0] is Dictionary else ""
+			var invite_count := invites.size()
+			_set_online_party_status(("Party " + _current_party_id.left(8) + " • " + str(members.size()) + " members • " + str(invite_count) + " invites") if not _current_party_id.is_empty() else "No active party • " + str(invite_count) + " pending invites")
+		else:
+			_set_online_party_status("Could not load party status.")
+	)
+
+func _set_online_party_status(message: String) -> void:
+	if is_instance_valid(online_party_label):
+		online_party_label.text = message
+	else:
+		print("LAST ZONE party: ", message)
+
+func _request_online_wallet() -> void:
+	if auth_access_token.is_empty():
+		if is_instance_valid(online_wallet_label):
+			online_wallet_label.text = "ACCOUNT WALLET • Sign in required"
+		return
+	_game_api_post({"action":"wallet"}, func(code: int, data: Variant):
+		if code >= 200 and code < 300 and data is Dictionary:
+			var wallet: Dictionary = data.get("wallet", {})
+			if is_instance_valid(online_wallet_label):
+				online_wallet_label.text = "SERVER WALLET • " + str(wallet.get("coins",0)) + " COINS  •  " + str(wallet.get("diamonds",0)) + " DIAMONDS  •  LV " + str(wallet.get("level",1))
+		elif is_instance_valid(online_wallet_label):
+			online_wallet_label.text = "ACCOUNT WALLET • " + str(data.get("error","unavailable"))
+	)
+
+func _server_online_services_tick(delta: float) -> void:
+	if server_api_request_busy:
+		return
+	server_heartbeat_timer -= delta
+	server_claim_timer -= delta
+	if server_heartbeat_timer <= 0.0:
+		var host := OS.get_environment("LAST_ZONE_PUBLIC_HOST").strip_edges()
+		if host.is_empty():
+			return
+		server_heartbeat_timer = 30.0
+		server_api_request_busy = true
+		var queue := OS.get_environment("LAST_ZONE_QUEUE_MODE").strip_edges().to_upper()
+		if queue.is_empty(): queue = "CASUAL"
+		var mode := OS.get_environment("LAST_ZONE_GAME_MODE").strip_edges()
+		if mode.is_empty(): mode = "Squad"
+		var map := OS.get_environment("LAST_ZONE_MAP").strip_edges().to_upper()
+		if map.is_empty(): map = selected_map_id
+		_game_api_post({
+			"action":"server_heartbeat","server_id":OS.get_environment("LAST_ZONE_SERVER_ID"),
+			"host":host,"port":PORT,"region":OS.get_environment("LAST_ZONE_REGION") if not OS.get_environment("LAST_ZONE_REGION").is_empty() else "ap-southeast-2",
+			"queue_mode":queue,"game_mode":mode,"map_id":map,
+			"current_players":multiplayer.get_peers().size(),"max_players":MAX_PLAYERS
+		}, func(code: int, data: Variant):
+			server_api_request_busy = false
+			if code < 200 or code >= 300:
+				push_warning("LAST ZONE server heartbeat failed: " + str(data))
+		, true)
+		return
+	if server_claim_timer <= 0.0:
+		server_claim_timer = 2.0
+		server_api_request_busy = true
+		_game_api_post({"action":"server_claim","server_id":OS.get_environment("LAST_ZONE_SERVER_ID")}, func(code: int, data: Variant):
+			server_api_request_busy = false
+			if code >= 200 and code < 300 and data is Dictionary and data.get("ticket") != null:
+				print("LAST ZONE matchmaking ticket claimed: ", data.get("ticket", {}).get("id", ""))
+		, true)
+
+
 func _cloud_sync_after_login() -> void:
 	if auth_access_token.is_empty() or auth_user_id.is_empty() or cloud_sync_busy:
 		return
@@ -8789,6 +9054,61 @@ func _show_lobby_screen() -> void:
 		_connect_to_server()
 	)
 	server_line.add_child(connect_server_button)
+	var online_panel := PanelContainer.new()
+	online_panel.custom_minimum_size = Vector2(0, 132)
+	_lobby_style_panel(online_panel, Color(1.0, 0.40, 0.08))
+	chat_col.add_child(online_panel)
+	var online_col := VBoxContainer.new()
+	online_panel.add_child(online_col)
+	_lobby_label(online_col, "GLOBAL MATCHMAKING  /  REAL PLAYERS ONLY", 13, Color(1.0, 0.48, 0.12), true)
+	var queue_row := HBoxContainer.new()
+	online_col.add_child(queue_row)
+	var queue_button := Button.new()
+	queue_button.text = "FIND MATCH"
+	queue_button.pressed.connect(_request_online_queue_join)
+	queue_row.add_child(queue_button)
+	var server_list_button := Button.new()
+	server_list_button.text = "SERVER LIST"
+	server_list_button.pressed.connect(_request_server_discovery)
+	queue_row.add_child(server_list_button)
+	var cancel_queue_button := Button.new()
+	cancel_queue_button.text = "CANCEL"
+	cancel_queue_button.pressed.connect(_request_online_queue_leave)
+	queue_row.add_child(cancel_queue_button)
+	online_queue_status_label = _lobby_label(online_col, "Sign in to search for a global match.", 10, Color(0.72, 0.82, 0.82), true)
+	online_queue_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var party_row := HBoxContainer.new()
+	online_col.add_child(party_row)
+	var party_create_button := Button.new()
+	party_create_button.text = "CREATE PARTY"
+	party_create_button.pressed.connect(_request_party_create)
+	party_row.add_child(party_create_button)
+	var party_refresh_button := Button.new()
+	party_refresh_button.text = "PARTY STATUS"
+	party_refresh_button.pressed.connect(_request_party_status)
+	party_row.add_child(party_refresh_button)
+	var accept_invite_button := Button.new()
+	accept_invite_button.text = "ACCEPT INVITE"
+	accept_invite_button.pressed.connect(_request_party_accept)
+	party_row.add_child(accept_invite_button)
+	var leave_party_button := Button.new()
+	leave_party_button.text = "LEAVE PARTY"
+	leave_party_button.pressed.connect(_request_party_leave)
+	party_row.add_child(leave_party_button)
+	online_party_label = _lobby_label(online_col, "Party: sign in to manage a party.", 10, Color(0.72, 0.82, 0.82), true)
+	var invite_row := HBoxContainer.new()
+	online_col.add_child(invite_row)
+	var invite_user_input := LineEdit.new()
+	invite_user_input.placeholder_text = "Friend account UUID to invite"
+	invite_user_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	invite_row.add_child(invite_user_input)
+	var invite_button := Button.new()
+	invite_button.text = "INVITE"
+	invite_button.pressed.connect(func(): _request_party_invite(invite_user_input.text))
+	invite_row.add_child(invite_button)
+	online_wallet_label = _lobby_label(online_col, "ACCOUNT WALLET • Sign in to load.", 10, Color(0.30, 0.82, 0.88), true)
+	_request_online_wallet()
+	_request_party_status()
 	var connection_text := "CONNECTED • " + str(multiplayer.get_peers().size()) + " HUMAN PLAYERS" if multiplayer.multiplayer_peer != null and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED else "OFFLINE • SERVER REQUIRED"
 	_lobby_label(chat_col, connection_text, 10, Color(0.92, 0.70, 0.38))
 
@@ -8981,7 +9301,7 @@ func _on_start_selected_match() -> void:
 func _show_server_address_required_notice() -> void:
 	var panel := _show_simple_screen("ONLINE SERVER REQUIRED")
 	var info := Label.new()
-	info.text = "Enter and save a reachable public dedicated-server IP address in the lobby before starting an online Battle Royale match. Global matchmaking is not deployed yet."
+	info.text = "Sign in and use FIND MATCH in the lobby to join the global queue, or enter a reachable dedicated-server address manually. Only real human players are used."
 	info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	panel.add_child(info)

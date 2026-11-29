@@ -113,17 +113,23 @@ revoke all on function public.game_apply_wallet_delta(uuid,bigint,bigint,bigint,
 grant execute on function public.game_apply_wallet_delta(uuid,bigint,bigint,bigint,text,text) to service_role;
 
 create or replace function public.game_claim_next_matchmaking_ticket(p_server_id text)
-returns setof public.game_matchmaking_tickets language plpgsql security definer set search_path='' as $$
+returns setof public.game_matchmaking_tickets language plpgsql security definer set search_path='' as $
 declare v_server public.game_servers;
 begin
- select * into v_server from public.game_servers where server_id=p_server_id and status='online' and last_heartbeat>now()-interval '90 seconds' for update;
- if not found then raise exception 'server_not_online'; end if;
+ select * into v_server from public.game_servers where server_id=p_server_id and status='online'
+  and last_heartbeat>now()-interval '90 seconds' and current_players<max_players for update;
+ if not found then raise exception 'server_not_online_or_full'; end if;
  return query with picked as (
   select id from public.game_matchmaking_tickets where status='waiting' and region=v_server.region
    and queue_mode=v_server.queue_mode and game_mode=v_server.game_mode and map_id=v_server.map_id
   order by created_at for update skip locked limit 1
- ) update public.game_matchmaking_tickets t set status='matched',server_id=p_server_id,matched_at=now()
- from picked where t.id=picked.id returning t.*;
-end; $$;
+ ), updated as (
+  update public.game_matchmaking_tickets t set status='matched',server_id=p_server_id,matched_at=now()
+  from picked where t.id=picked.id returning t.*
+ ), reserved as (
+  update public.game_servers set current_players=current_players+1,updated_at=now()
+  where server_id=p_server_id and exists(select 1 from updated) returning server_id
+ ) select updated.* from updated join reserved on true;
+end; $;
 revoke all on function public.game_claim_next_matchmaking_ticket(text) from public,anon,authenticated;
 grant execute on function public.game_claim_next_matchmaking_ticket(text) to service_role;

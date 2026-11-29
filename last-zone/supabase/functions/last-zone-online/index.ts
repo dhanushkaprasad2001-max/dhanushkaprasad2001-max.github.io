@@ -164,13 +164,13 @@ Deno.serve(async (req: Request) => {
 
     if (action === "party_status") {
       const { data: member } = await admin.from("game_party_members").select("party_id").eq("user_id", userId).maybeSingle();
-      if (!member) return reply({ party: null, invites: [] });
+      const { data: invites } = await admin.from("game_party_invites").select("id,party_id,inviter_id,status,expires_at")
+        .eq("invitee_id", userId).eq("status", "pending").gt("expires_at", new Date().toISOString());
+      if (!member) return reply({ party: null, members: [], invites: invites ?? [] });
       const [partyResult, membersResult] = await Promise.all([
         admin.from("game_parties").select("*").eq("id", member.party_id).maybeSingle(),
         admin.from("game_party_members").select("user_id,member_role,joined_at").eq("party_id", member.party_id).order("joined_at"),
       ]);
-      const { data: invites } = await admin.from("game_party_invites").select("id,party_id,inviter_id,status,expires_at")
-        .eq("invitee_id", userId).eq("status", "pending").gt("expires_at", new Date().toISOString());
       return reply({ party: partyResult.data, members: membersResult.data ?? [], invites: invites ?? [] });
     }
 

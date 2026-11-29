@@ -25,7 +25,7 @@ Godot 4.4.1 third-person mobile battle-royale prototype.
 
 ## Important limitations
 
-This is a playable-development prototype, not a finished Free Fire-scale game. The server cap is 50 connected peers. CI has admitted 50 automated ENet test clients and rejected the 51st, but 50 concurrent real human players have not been load-tested. There is no global cross-region matchmaking service, public server directory, party invitation backend, production server hosting, or production anti-cheat. Email/password account creation and sign-in, Google/Facebook OAuth entry points, password recovery, encrypted Android session storage, and a per-account Supabase cloud-save prototype are implemented in the client. OAuth providers and redirect URLs must be configured in Supabase, and account/cloud-save flows still require real-device and recovery testing. Cloud saves are protected by per-user Row Level Security; the client uses only a publishable key. The lobby accepts a manually supplied server address; it does not discover servers or automatically match players. Casual and Ranked queue separation currently happens inside one dedicated server; it is not yet a global matchmaking pool. Character models, animations, vehicles, weapons, map art and effects are still prototype quality. Online play requires a reachable server; a successful APK build does not mean a public server is deployed.
+This is a playable-development prototype, not a finished Free Fire-scale game. The server cap is 50 connected peers. CI has admitted 50 automated ENet test clients and rejected the 51st, but 50 concurrent real human players have not been load-tested. Global matchmaking queue, heartbeat-based server directory, party invitations and server-owned wallet APIs are deployed in Supabase; live matchmaking still requires the Godot client and a real dedicated server to be configured and hosted. Email/password account creation and sign-in, Google/Facebook OAuth entry points, password recovery, encrypted Android session storage, and a per-account Supabase cloud-save prototype are implemented in the client. OAuth providers and redirect URLs must be configured in Supabase, and account/cloud-save flows still require real-device and recovery testing. Cloud saves are protected by per-user Row Level Security; the client uses only a publishable key. The lobby supports manual server entry, live server discovery and global queue tickets. A live public server must still be hosted and registered before players can match. Casual and Ranked queue tickets are kept separate. Character models, animations, vehicles, weapons, map art and effects are still prototype quality. Online play requires a reachable server; a successful APK build does not mean a public server is deployed.
 
 ## Run locally
 
@@ -90,3 +90,20 @@ Generate a dedicated upload keystore and keep a secure offline backup. Never com
 ## Online backend
 
 See [ONLINE_SERVICES_SETUP.md](ONLINE_SERVICES_SETUP.md) for the deployed Supabase matchmaking, server discovery, party and server-authoritative economy API, security boundaries and remaining live-server setup.
+
+
+## Global matchmaking and parties
+
+The lobby now includes **FIND MATCH**, **CANCEL**, **CREATE PARTY**, **PARTY STATUS**, **ACCEPT INVITE**, **LEAVE PARTY**, and friend account UUID invitation controls. Authenticated players join the Supabase queue and poll for a real dedicated server match. When a server claims the ticket, the client receives its host/port and starts the existing ENet connection. No simulated servers or AI players are created.
+
+Dedicated server builds can register a heartbeat and claim queued tickets when these environment variables are configured on the server host:
+- `LAST_ZONE_SERVER_SECRET`: private 32+ character secret matching the Supabase Edge Function secret; never place this in the Android app.
+- `LAST_ZONE_SERVER_ID`: unique ID, e.g. `sydney-squad-casual-01`.
+- `LAST_ZONE_PUBLIC_HOST`: public DNS name or IP reachable by clients.
+- `LAST_ZONE_PORT`: optional UDP port (default 27015).
+- `LAST_ZONE_REGION`: optional region (default `ap-southeast-2`).
+- `LAST_ZONE_QUEUE_MODE`: `CASUAL` or `RANKED`.
+- `LAST_ZONE_GAME_MODE`: `Solo`, `Duo`, or `Squad`.
+- `LAST_ZONE_MAP`: one of the six supported map IDs.
+
+One dedicated-server process advertises one queue/mode/map combination. Deploy separate server processes for other combinations. Open the advertised UDP port in the host firewall. The server heartbeats every 30 seconds and checks for tickets. The match server must still validate ENet admission and player/team capacity. The economy wallet shown in the lobby is server-owned; existing local prototype currency is not automatically converted.
