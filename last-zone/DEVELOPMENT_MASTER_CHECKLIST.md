@@ -294,3 +294,17 @@ This is a development and release checklist, not a claim that every item is impl
 - [ ] No AI bots or enemies were introduced. No 3D model/character asset files were changed in this pass.
 
 **Supabase security note:** the connected project currently reports leaked-password protection disabled. Enable Supabase Auth leaked-password protection before public account launch. The existing cloud-save policies are owner-scoped with `auth.uid() = user_id`; this pass did not alter shared project tables or production database schema.
+
+
+## 2026-11-29 — Global online backend foundation deployed
+
+- [x] Added isolated LAST ZONE tables for server directory, matchmaking tickets, party/member/invite records, wallet and immutable wallet ledger; no marketplace tables changed.
+- [x] Enabled RLS on all seven game tables; player roles have read-only grants and owner-scoped policies.
+- [x] Deployed Supabase Edge Function `last-zone-online` with manual JWT validation for player actions, server-secret validation for dedicated-server actions, party workflows, matchmaking ticket lifecycle, server discovery, wallet reads, heartbeat registration, atomic ticket claiming and idempotent wallet awards.
+- [x] Wallet mutation RPCs are revoked from public/anon/authenticated and granted to service_role only; ledger idempotency is recorded before balance mutation to prevent duplicate credits.
+- [x] SQL verification confirms authenticated cannot execute wallet-award RPC and service_role can.
+- [ ] Set Supabase Edge Function secret `LAST_ZONE_SERVER_SECRET` (random, 32+ characters) and wire the dedicated-server heartbeat, queue-claim and match-result reward calls.
+- [ ] Wire the Godot Android client to queue_join/status/leave, server discovery, party actions and wallet sync; the current client still uses manual server address and local prototype currency.
+- [ ] Deploy real dedicated servers in the desired regions and validate with real human players. No AI bots/enemies are part of this feature.
+- [ ] Enable Auth leaked-password protection; Supabase security advisor continues to report it disabled.
+- [ ] End-to-end matchmaking, party, economy and Android client tests remain pending; backend table/RLS/RPC deployment is not evidence of a live match server.

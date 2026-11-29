@@ -85,3 +85,8 @@ The Android workflow can also export a signed AAB once release signing secrets a
 - `LAST_ZONE_RELEASE_KEY_ALIAS`: alias stored in that keystore.
 
 Generate a dedicated upload keystore and keep a secure offline backup. Never commit the keystore or its password to Git. On Windows PowerShell, encode it with `[Convert]::ToBase64String([IO.File]::ReadAllBytes("last-zone-upload.keystore"))`; on Linux/macOS use `base64 -w0 last-zone-upload.keystore`. Until all three secrets are present, the workflow continues to build the debug APK and dedicated server and safely skips the signed AAB. A signed AAB still needs Play Console review, app signing setup, store assets, privacy/data-safety disclosures and release testing.
+
+
+## Online backend
+
+See [ONLINE_SERVICES_SETUP.md](ONLINE_SERVICES_SETUP.md) for the deployed Supabase matchmaking, server discovery, party and server-authoritative economy API, security boundaries and remaining live-server setup.
