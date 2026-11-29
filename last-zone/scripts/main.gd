@@ -7602,6 +7602,28 @@ func _game_api_post(payload: Dictionary, on_complete: Callable, server_auth: boo
 		http.queue_free()
 		on_complete.call(0, {"error": "could_not_start_request"})
 
+
+func _request_server_discovery() -> void:
+	if auth_access_token.is_empty():
+		_set_online_queue_status("Sign in to view public dedicated servers.")
+		return
+	var queue := "RANKED" if selected_game_mode == "Ranked Battle Royale" else "CASUAL"
+	var mode := selected_submode if selected_submode in ["Solo", "Duo", "Squad"] else "Solo"
+	_game_api_post({"action":"discover_servers","region":"ap-southeast-2","queue_mode":queue,"game_mode":mode}, func(code: int, data: Variant):
+		if code < 200 or code >= 300 or not data is Dictionary:
+			_set_online_queue_status("Server discovery failed: " + str(data.get("error","request_failed")) if data is Dictionary else "Server discovery failed.")
+			return
+		var servers: Array = data.get("servers", [])
+		if servers.is_empty():
+			_set_online_queue_status("No live dedicated servers found for " + queue + " / " + mode + ".")
+			return
+		var summaries: Array[String] = []
+		for server in servers.slice(0, 5):
+			if server is Dictionary:
+				summaries.append(str(server.get("host","")) + ":" + str(server.get("port",PORT)) + "  " + str(server.get("current_players",0)) + "/" + str(server.get("max_players",MAX_PLAYERS)))
+		_set_online_queue_status("LIVE SERVERS • " + "  |  ".join(summaries))
+	)
+
 func _request_online_queue_join() -> void:
 	if auth_access_token.is_empty():
 		_set_online_queue_status("Sign in with a LAST ZONE account to use global matchmaking.")
@@ -9045,6 +9067,10 @@ func _show_lobby_screen() -> void:
 	queue_button.text = "FIND MATCH"
 	queue_button.pressed.connect(_request_online_queue_join)
 	queue_row.add_child(queue_button)
+	var server_list_button := Button.new()
+	server_list_button.text = "SERVER LIST"
+	server_list_button.pressed.connect(_request_server_discovery)
+	queue_row.add_child(server_list_button)
 	var cancel_queue_button := Button.new()
 	cancel_queue_button.text = "CANCEL"
 	cancel_queue_button.pressed.connect(_request_online_queue_leave)
