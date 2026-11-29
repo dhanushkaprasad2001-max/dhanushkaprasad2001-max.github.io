@@ -153,7 +153,12 @@ var auth_refresh_timer := 60.0
 var auth_pkce_verifier := ""
 var auth_recovery_mode := false
 var cloud_sync_busy := false
+var cloud_upload_pending := false
+var cloud_upload_retry_timer := 0.0
+var cloud_save_revision := 0
 var last_cloud_sync_ms := 0
+const CLOUD_UPLOAD_MIN_INTERVAL_MS := 15000
+const CLOUD_UPLOAD_RETRY_SECONDS := 10.0
 var selected_language := "English"
 var master_volume := 0.8
 var music_volume := 0.7
@@ -460,6 +465,10 @@ func _process(delta: float) -> void:
 		if auth_refresh_timer <= 0.0:
 			auth_refresh_timer = 60.0
 			_refresh_supabase_session()
+	if cloud_upload_retry_timer > 0.0:
+		cloud_upload_retry_timer = maxf(0.0, cloud_upload_retry_timer - delta)
+	if cloud_upload_pending and not cloud_sync_busy and cloud_upload_retry_timer <= 0.0 and not auth_access_token.is_empty() and not auth_user_id.is_empty():
+		_cloud_upload_save()
 	_update_remote_character_animations(delta)
 	if multiplayer.is_server():
 		_server_tick_active_skill_regeneration(delta)
@@ -2265,6 +2274,14 @@ func _run_capacity_test_client() -> void:
 
 func _run_project_self_test() -> void:
 	var failures: Array[String] = []
+	# Cloud-save throttling must queue the final local write instead of dropping it.
+	var original_cloud_sync_ms := last_cloud_sync_ms
+	last_cloud_sync_ms = 100000
+	if _cloud_upload_retry_delay_ms(105000) != 10000:
+		failures.append("Cloud-save throttle must report the remaining retry delay")
+	if _cloud_upload_retry_delay_ms(115000) != 0:
+		failures.append("Cloud-save throttle must allow upload after the minimum interval")
+	last_cloud_sync_ms = original_cloud_sync_ms
 	# Remote animation inference must distinguish idle, walk, sprint and crouch
 	# from replicated transform movement and the replicated visual scale.
 	var remote_idle := _infer_remote_locomotion_state(0.0, 0.016, 1.0)
@@ -4267,6 +4284,7 @@ func _sanitize_loaded_profile() -> void:
 		equipped_gloo_skin = "TACTICAL BLUE"
 
 func _save_local_settings() -> void:
+	cloud_save_revision += 1
 	var cfg := ConfigFile.new()
 	cfg.set_value("profile", "name", profile_name)
 	cfg.set_value("profile", "player_id", player_id)
@@ -7536,13 +7554,15 @@ func _cloud_sync_after_login() -> void:
 	if auth_access_token.is_empty() or auth_user_id.is_empty() or cloud_sync_busy:
 		return
 	cloud_sync_busy = true
+	var sync_revision := cloud_save_revision
 	var http := HTTPRequest.new()
 	http.timeout = 25.0
 	add_child(http)
 	http.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray):
 		cloud_sync_busy = false
 		var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
-		if result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300 and parsed is Array and not parsed.is_empty():
+		# Never replace local progress if the player saved anything while this download was running.
+		if cloud_save_revision == sync_revision and result == HTTPRequest.RESULT_SUCCESS and response_code >= 200 and response_code < 300 and parsed is Array and not parsed.is_empty():
 			var row: Variant = parsed[0]
 			if row is Dictionary and row.get("save_data", {}) is Dictionary:
 				var saved_text := str(row["save_data"].get("config_text", ""))
@@ -7566,17 +7586,33 @@ func _cloud_sync_after_login() -> void:
 	if err != OK:
 		cloud_sync_busy = false
 		http.queue_free()
+		_cloud_upload_save()
+
+
+func _cloud_upload_retry_delay_ms(now_ms: int) -> int:
+	if last_cloud_sync_ms <= 0:
+		return 0
+	return maxi(0, CLOUD_UPLOAD_MIN_INTERVAL_MS - maxi(0, now_ms - last_cloud_sync_ms))
+
 
 func _cloud_upload_save() -> void:
-	if auth_access_token.is_empty() or auth_user_id.is_empty() or cloud_sync_busy:
+	if auth_access_token.is_empty() or auth_user_id.is_empty():
+		return
+	if cloud_sync_busy:
+		cloud_upload_pending = true
 		return
 	var now_ms := Time.get_ticks_msec()
-	if last_cloud_sync_ms > 0 and now_ms - last_cloud_sync_ms < 15000:
+	var wait_ms := _cloud_upload_retry_delay_ms(now_ms)
+	if wait_ms > 0:
+		cloud_upload_pending = true
+		cloud_upload_retry_timer = maxf(cloud_upload_retry_timer, float(wait_ms) / 1000.0)
 		return
-	last_cloud_sync_ms = now_ms
 	var file_text := FileAccess.get_file_as_string("user://last_zone.cfg")
 	if file_text.is_empty():
+		cloud_upload_pending = false
 		return
+	cloud_upload_pending = false
+	last_cloud_sync_ms = now_ms
 	cloud_sync_busy = true
 	var http := HTTPRequest.new()
 	http.timeout = 25.0
@@ -7584,7 +7620,9 @@ func _cloud_upload_save() -> void:
 	http.request_completed.connect(func(result: int, response_code: int, _headers: PackedStringArray, _body: PackedByteArray):
 		cloud_sync_busy = false
 		if result != HTTPRequest.RESULT_SUCCESS or response_code < 200 or response_code >= 300:
-			push_warning("LAST ZONE cloud save failed; local save is preserved.")
+			push_warning("LAST ZONE cloud save failed; local save is preserved and will be retried.")
+			cloud_upload_pending = true
+			cloud_upload_retry_timer = CLOUD_UPLOAD_RETRY_SECONDS
 		http.queue_free()
 	)
 	var headers := PackedStringArray(["Content-Type: application/json", "apikey: " + SUPABASE_PUBLISHABLE_KEY, "Authorization: Bearer " + auth_access_token, "Prefer: resolution=merge-duplicates,return=minimal"])
@@ -7593,7 +7631,11 @@ func _cloud_upload_save() -> void:
 	var err := http.request(url, headers, HTTPClient.METHOD_POST, JSON.stringify(payload))
 	if err != OK:
 		cloud_sync_busy = false
+		cloud_upload_pending = true
+		cloud_upload_retry_timer = CLOUD_UPLOAD_RETRY_SECONDS
 		http.queue_free()
+
+
 func _is_valid_login_email(email: String) -> bool:
 	var parts := email.split("@")
 	return parts.size() == 2 and parts[0].length() > 0 and parts[1].contains(".") and not parts[1].begins_with(".") and not parts[1].ends_with(".")

@@ -116,7 +116,9 @@ This checklist separates systems present in the repository / automated CI from w
 - [x] CI capacity test has admitted 50 automated clients and rejected the 51st (connection-capacity test only).
 - [ ] Global matchmaking service and public server discovery.
 - [ ] Party invites, party persistence and cross-server party queue.
-- [ ] Account authentication, session tokens and secure identity.
+- [x] Client-side Supabase email/password authentication, Google/Facebook OAuth flow, password recovery and refreshable sessions are implemented; provider configuration and real-device validation remain release gates.
+- [x] Per-user Supabase cloud save with authenticated Row Level Security and Android Keystore-backed session storage where supported; conflict-aware local-edit preservation and queued upload retries are implemented.
+- [ ] Server-authoritative player identity/profile, cloud economy and competitive progression; current local profile values are not anti-cheat secure.
 - [ ] Production server hosting, regional fleet, autoscaling, monitoring and backups.
 - [ ] Real 50-human concurrent load test; automated connection test is not equivalent.
 - [ ] Network abuse review, packet validation, rate limits, replay protection and authoritative state audit.
@@ -278,3 +280,17 @@ This is a development and release checklist, not a claim that every item is impl
 - [ ] The maps use procedural prototype geometry, not Unity Asset Store production packs or final art-quality models. Detailed enterable building interiors and imported environment models remain future work.
 - [ ] Map-specific ambient audio is not yet integrated because the project currently has no environment audio assets.
 - [ ] Step 3 crate/house/airdrop loot distribution, Step 5 sound integration, and hands-on visual/performance QA on every map remain pending.
+
+
+## 2026-11-29 — Non-3D completion audit and cloud-save reliability pass
+
+- [x] Confirmed latest repository head before this pass: `22d1e32afa03e5d6fc0841e57aac779c6b9f7527`.
+- [x] Confirmed GitHub Actions Run 411 succeeded on that exact commit: project import, project invariants, game startup, all six map-builder smoke tests, Android debug APK export, Linux dedicated-server export, two-client ENet integration, and 50-client connection-capacity test.
+- [x] Re-audited the actual source: Supabase email/password auth, Google/Facebook OAuth entry points, password reset, refresh-token handling, Android secure session storage, and per-user cloud-save client code are present. This corrects the older README/checklist statements that incorrectly said auth and cloud save were absent.
+- [x] Hardened cloud-save upload scheduling: saves made during an active request or the 15-second throttle window are queued; transient upload failures retry after a delay; local edits made during a cloud-download request are not overwritten by that download.
+- [x] Added self-test checks for the cloud-save throttle delay calculation.
+- [ ] Global matchmaking/public server discovery, party invitations, cross-server parties, production server hosting, and server-authoritative progression/economy remain unimplemented and require a deployed trusted backend.
+- [ ] Payment verification, release signing, store compliance, physical-device testing, and real-human multiplayer load testing remain external release gates.
+- [ ] No AI bots or enemies were introduced. No 3D model/character asset files were changed in this pass.
+
+**Supabase security note:** the connected project currently reports leaked-password protection disabled. Enable Supabase Auth leaked-password protection before public account launch. The existing cloud-save policies are owner-scoped with `auth.uid() = user_id`; this pass did not alter shared project tables or production database schema.
