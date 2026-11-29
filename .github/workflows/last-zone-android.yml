@@ -123,6 +123,46 @@ jobs:
           name: last-zone-debug-apk
           path: last-zone/build/last-zone-debug.apk
           if-no-files-found: error
+      - name: Export signed Android App Bundle when release secrets are configured
+        env:
+          LAST_ZONE_RELEASE_KEYSTORE_BASE64: ${{ secrets.LAST_ZONE_RELEASE_KEYSTORE_BASE64 }}
+          LAST_ZONE_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.LAST_ZONE_RELEASE_KEYSTORE_PASSWORD }}
+          LAST_ZONE_RELEASE_KEY_ALIAS: ${{ secrets.LAST_ZONE_RELEASE_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$LAST_ZONE_RELEASE_KEYSTORE_BASE64" ] || [ -z "$LAST_ZONE_RELEASE_KEYSTORE_PASSWORD" ] || [ -z "$LAST_ZONE_RELEASE_KEY_ALIAS" ]; then
+            echo "Release signing secrets are not configured; signed AAB export is safely skipped."
+            exit 0
+          fi
+          RELEASE_KEYSTORE="$RUNNER_TEMP/last-zone-upload.keystore"
+          printf '%s' "$LAST_ZONE_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$RELEASE_KEYSTORE"
+          chmod 600 "$RELEASE_KEYSTORE"
+          keytool -list -keystore "$RELEASE_KEYSTORE" -storepass "$LAST_ZONE_RELEASE_KEYSTORE_PASSWORD" -alias "$LAST_ZONE_RELEASE_KEY_ALIAS" >/dev/null
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$RELEASE_KEYSTORE"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_USER="$LAST_ZONE_RELEASE_KEY_ALIAS"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="$LAST_ZONE_RELEASE_KEYSTORE_PASSWORD"
+          python3 - <<'PY'
+          from pathlib import Path
+          preset = Path("last-zone/export_presets.cfg")
+          content = preset.read_text()
+          if "gradle_build/export_format=0" not in content or "package/signed=false" not in content:
+              raise SystemExit("Unexpected Android export preset; refusing to alter an unknown configuration.")
+          content = content.replace("gradle_build/export_format=0", "gradle_build/export_format=1", 1)
+          content = content.replace("package/signed=false", "package/signed=true", 1)
+          preset.write_text(content)
+          PY
+          mkdir -p last-zone/build
+          godot --headless --verbose --path last-zone --export-release "Android" "$GITHUB_WORKSPACE/last-zone/build/last-zone-release.aab"
+          test -s last-zone/build/last-zone-release.aab
+          unzip -t last-zone/build/last-zone-release.aab >/tmp/last-zone-aab-integrity.log
+          jarsigner -verify last-zone/build/last-zone-release.aab
+          echo "Signed LAST ZONE Android App Bundle exported and verified."
+      - name: Upload signed release AAB
+        uses: actions/upload-artifact@v4
+        with:
+          name: last-zone-release-aab
+          path: last-zone/build/last-zone-release.aab
+          if-no-files-found: ignore
       - name: Export Linux dedicated server
         run: |
           mkdir -p "$GITHUB_WORKSPACE/last-zone/build"
