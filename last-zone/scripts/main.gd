@@ -2063,7 +2063,10 @@ func _add_touch_button(label_text: String, pos: Vector2, action: String) -> void
 	hud.add_child(button)
 
 func _connect_to_server() -> void:
-	if address_input == null or address_input.text.strip_edges().is_empty():
+	var target_host := server_address.strip_edges()
+	if is_instance_valid(address_input):
+		target_host = address_input.text.strip_edges()
+	if target_host.is_empty():
 		if status_label:
 			status_label.text = "ENTER A REAL DEDICATED SERVER IP ADDRESS"
 		return
@@ -2078,7 +2081,7 @@ func _connect_to_server() -> void:
 			status_label.text = "A server connection is already active or in progress."
 		return
 	var peer := ENetMultiplayerPeer.new()
-	server_address = address_input.text.strip_edges()
+	server_address = target_host
 	_save_local_settings()
 	var error := peer.create_client(server_address, server_port)
 	if error != OK:
@@ -7640,6 +7643,8 @@ func _request_online_queue_status() -> void:
 			var server: Variant = data.get("server", {})
 			if server is Dictionary and not str(server.get("host", "")).is_empty():
 				server_address = str(server.get("host", ""))
+				if is_instance_valid(address_input):
+					address_input.text = server_address
 				selected_server_port = clampi(int(server.get("port", PORT)), 1, 65535)
 				selected_mode = str(ticket.get("game_mode", selected_submode))
 				match_type = "Battle Royale"
@@ -7769,7 +7774,7 @@ func _server_online_services_tick(delta: float) -> void:
 		if map.is_empty(): map = selected_map_id
 		_game_api_post({
 			"action":"server_heartbeat","server_id":OS.get_environment("LAST_ZONE_SERVER_ID"),
-			"host":host,"port":clampi(OS.get_environment("LAST_ZONE_PORT").to_int() if not OS.get_environment("LAST_ZONE_PORT").is_empty() else PORT, 1, 65535),"region":OS.get_environment("LAST_ZONE_REGION") if not OS.get_environment("LAST_ZONE_REGION").is_empty() else "ap-southeast-2",
+			"host":host,"port":PORT,"region":OS.get_environment("LAST_ZONE_REGION") if not OS.get_environment("LAST_ZONE_REGION").is_empty() else "ap-southeast-2",
 			"queue_mode":queue,"game_mode":mode,"map_id":map,
 			"current_players":multiplayer.get_peers().size(),"max_players":MAX_PLAYERS
 		}, func(code: int, data: Variant):
