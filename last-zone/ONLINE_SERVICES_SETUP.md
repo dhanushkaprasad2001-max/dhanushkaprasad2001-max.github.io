@@ -10,6 +10,7 @@ Tables: `game_servers`, `game_matchmaking_tickets`, `game_parties`, `game_party_
 ## Godot client integration now in source
 
 The authenticated lobby has:
+- **SERVER LIST** — discovers currently healthy dedicated servers for the selected region/queue/mode.
 - **FIND MATCH / CANCEL** — joins the global Casual/Ranked Solo/Duo/Squad queue and polls status.
 - **CREATE PARTY / PARTY STATUS / ACCEPT INVITE / LEAVE PARTY**.
 - Invite a friend using their Supabase account UUID.
